@@ -443,6 +443,36 @@ try {
   check(`错误码渲染未抛错（实际：${error?.message ?? error}）`, false)
 }
 
+// Startup retry: the panel must show progress in the active language instead of
+// the red error, and must not fall back to the "turn the switch on" hint.
+try {
+  const retrying = staticSnapshot({
+    enabled: true,
+    state: 'retrying',
+    retry: { attempt: 3, windowMs: 600000, remainingMs: 420000, delayMs: 8000 },
+    detailCode: 'tailnet.starting',
+    detail: 'Tailscale 不可用（BackendState=Starting）：正在启动：请稍后重试',
+  })
+  const zhTexts = panelTexts(retrying, 'zh')
+  const enTexts = panelTexts(retrying, 'en')
+  check('重试态中文显示第几次自动重试', zhTexts.some((text) => text.includes('第 3 次')))
+  check('重试态英文显示第几次自动重试', enTexts.some((text) => text.includes('attempt 3')))
+  check('重试态英文界面没有残留中文', !enTexts.some((text) => /[\u4e00-\u9fff]/.test(text)))
+  check('重试态不再显示“打开开关”占位说明', !zhTexts.some((text) => text.includes('打开开关后')))
+
+  const exhausted = staticSnapshot({
+    enabled: true,
+    state: 'error',
+    retry: { attempt: 12, windowMs: 600000, remainingMs: 0, exhausted: true },
+    detailCode: 'tailnet.starting',
+    detail: 'Tailscale 不可用（BackendState=Starting）：正在启动：请稍后重试',
+  })
+  check('重试耗尽时中文提示已尝试次数', panelTexts(exhausted, 'zh').some((text) => text.includes('已自动重试 12 次')))
+  check('重试耗尽时英文提示已尝试次数', panelTexts(exhausted, 'en').some((text) => text.includes('Retried 12 times')))
+} catch (error) {
+  check(`重试态渲染未抛错（实际：${error?.message ?? error}）`, false)
+}
+
 // A custom serve port must appear in the panel (and therefore in the QR/link the
 // host hands us) — otherwise a non-443 setup looks broken.
 try {

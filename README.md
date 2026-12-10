@@ -51,6 +51,7 @@ Open your **DeepSeek Harness desktop Web UI** from your phone over **your own Ta
 - DSH 始终只监听 `127.0.0.1`，插件不会改它的绑定；
 - **撤销传输 ≠ 撤销会话**：关开关只撤销入口，手机已签发的会话 cookie 在 30 天内仍有效；
 - Mac 睡眠/合盖时隧道断开，手机就连不上；Tailscale 客户端必须保持运行；
+- **Tailscale 比 DSH 晚启动也没关系**：开关保持打开时，插件会在 10 分钟内自动重试（2 s → 4 s → … → 20 s 退避），面板显示「正在自动重试…」和剩余时间；窗口可用 `retryWindowMinutes` 调整，设 `0` 关闭重试；
 - 配对码一次性、10 分钟有效，用过会自动换新。
 
 **卸载**：DSH「插件」列表里卸载 `dsh-plugin-tailscale-remote` → 重启。想连入口一起清掉，先在面板里关掉开关（它会撤销自己建立的那条 `tailscale serve` 映射）。
@@ -119,6 +120,28 @@ The plugin's preflight checks exactly these three things (including whether a ce
 3. That browser now has a session (30 days). Open `https://<node>.<tailnet>.ts.net/` directly from then on.
 
 Turn the switch off to remove the mapping. On a custom `servePort` the URL carries the port (`https://<node>.<tailnet>.ts.net:8443/`); the panel shows it too.
+
+### Startup retry (Tailscale starts after DSH)
+
+`tailscaled` often comes up *after* the desktop app does — a Windows service, a macOS login item, a laptop that just rejoined the network — and for those first seconds `tailscale status --json` answers `Starting`/`Stopped` or cannot reach the daemon at all. Instead of reporting one error and stopping there, a switch left **ON** keeps retrying while the tailnet wakes up:
+
+- transient failures (`Starting`, `Stopped`, no daemon yet, no device domain yet) are retried with exponential backoff — **2 s → 4 s → 8 s → 16 s → 20 s**, capped at 20 s — for **10 minutes** by default;
+- the panel shows `正在自动重试…` with the attempt number and the time left, and the switch stays usable, so turning it off cancels the loop;
+- when the tailnet becomes reachable the mapping is created automatically — no second click on the phone or the desktop;
+- failures that need *you* (needs login, MagicDNS/HTTPS not enabled, busy serve port, invalid hostname) are reported at once instead of being retried;
+- after the window is used up the last real error is shown, with how many automatic attempts were made.
+
+The window is configurable through the plugin config (`retryWindowMinutes`, default `10`, `0` disables retries). Configuration keys this build understands:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | The switch (volatile; edited live and persisted by the settings editor) |
+| `hostname` | `""` | Tailnet DNS name override; empty discovers it from `tailscale status --json` |
+| `tailscaleBin` | `"tailscale"` | Tailscale CLI binary |
+| `servePort` | `443` | HTTPS listener port of the serve mapping |
+| `retryWindowMinutes` | `10` | How long to keep retrying while Tailscale is still starting (minutes); `0` = a single attempt |
+| `pairing` | `true` | Serve the one-time pairing page |
+| `debug` | `false` | Opt-in diagnostics route and scan-path echo |
 
 ### Language
 

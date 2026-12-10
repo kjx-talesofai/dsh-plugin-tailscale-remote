@@ -15,7 +15,7 @@ import { createServer } from 'node:http'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = fileURLToPath(new URL('..', import.meta.url))
 const DOMAIN = 'smoke-test-node.example.ts.net'
@@ -32,14 +32,18 @@ const check = (label, condition, extra = '') => {
 // ---- fake tailscale binary -------------------------------------------------
 const workDir = mkdtempSync(join(tmpdir(), 'dsh-ts-smoke-'))
 const stateFile = join(workDir, 'serve-state.json')
-const fakeBin = join(workDir, 'tailscale')
+// `execFile` cannot launch a shebang script on Windows, so a prebuilt fake
+// (`bun build --compile`, or any native executable with the same contract) can
+// be supplied through FAKE_TS_BIN. Linux/macOS CI keeps using the generated one.
+const fakeBin = process.env.FAKE_TS_BIN ?? join(workDir, 'tailscale')
 process.env.FAKE_TS_STATE = stateFile
 process.env.FAKE_TS_DOMAIN = DOMAIN
 process.env.FAKE_TS_BACKEND = 'Running'
 
-writeFileSync(
-  fakeBin,
-  `#!/usr/bin/env node
+if (process.env.FAKE_TS_BIN === undefined) {
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node
 const fs = require('node:fs')
 const args = process.argv.slice(2)
 const stateFile = process.env.FAKE_TS_STATE
@@ -72,8 +76,9 @@ if (args[0] === 'serve') {
 process.stderr.write('fake tailscale: unexpected args ' + JSON.stringify(args))
 process.exit(1)
 `,
-)
-chmodSync(fakeBin, 0o755)
+  )
+  chmodSync(fakeBin, 0o755)
+}
 writeFileSync(stateFile, JSON.stringify({ port: null }))
 
 // ---- a real listener for the self-check probe ------------------------------
@@ -184,7 +189,9 @@ const PAIR = '/tailscale-pair'
 // (`~/.dsh/profiles/<name>/node_modules/<pkg>/lib/index.js`), which is the only
 // way to prove that what a user actually has on disk behaves as tested.
 const hostBundle = process.env.HOST_BUNDLE ?? join(here, 'lib', 'index.js')
-const module = await import(hostBundle)
+// Windows: `import()` needs a file:// URL, not a drive-letter path.
+const hostSpecifier = hostBundle.startsWith('file:') ? hostBundle : pathToFileURL(hostBundle).href
+const module = await import(hostSpecifier)
 const { injectTransportBootstrap } = module
 check(
   'host 模块导出 apply/Config/classifyTailnet/RemoteError',
@@ -196,6 +203,20 @@ check(
     const failure = new module.RemoteError('demo.code', { value: 'x' }, '中文说明 x')
     return failure.code === 'demo.code' && failure.params.value === 'x' && failure.message === '中文说明 x'
   })(),
+)
+check(
+  'retry 策略：可自愈的 tailnet 失败可重试',
+  module.isRetryableFailure(new module.RemoteError('tailnet.starting', {}, 'x')),
+)
+check(
+  'retry 策略：需要用户处理的失败不重试',
+  !module.isRetryableFailure(new module.RemoteError('tailnet.needsLogin', {}, 'x')) &&
+    !module.isRetryableFailure(new Error('not a RemoteError')),
+)
+check(
+  'retry 退避：2s → 4s → 8s → 16s → 20s 封顶',
+  [1, 2, 3, 4, 5, 8].map(module.retryDelayMs).join(',') === '2000,4000,8000,16000,20000,20000',
+  [1, 2, 3, 4, 5, 8].map(module.retryDelayMs).join(','),
 )
 
 module.apply(ctx, {
@@ -401,47 +422,113 @@ check(
   String(res.headers.location),
 )
 
-// ---- host failures carry a language-neutral code ---------------------------
+// ---- startup retry: terminal failure vs. a tailnet that is still waking up --
 // The panel localizes `detailCode`; the Chinese `detail` stays as the fallback
 // for a client that does not know the code yet.
-process.env.FAKE_TS_BACKEND = 'Stopped'
-await call(
-  SET,
-  fakeRequest({
-    method: 'POST',
-    url: SET,
-    headers: { host: '127.0.0.1:19387', 'content-type': 'application/json' },
-    body: JSON.stringify({ enabled: false }),
-  }),
-)
-await call(
-  SET,
-  fakeRequest({
-    method: 'POST',
-    url: SET,
-    headers: { host: '127.0.0.1:19387', 'content-type': 'application/json' },
-    body: JSON.stringify({ enabled: true }),
-  }),
-)
-const failedReconcile = await waitFor(async () => {
+const setEnabled = async (enabled) => {
+  await call(
+    SET,
+    fakeRequest({
+      method: 'POST',
+      url: SET,
+      headers: { host: '127.0.0.1:19387', 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }),
+  )
+}
+const readStatus = async () => {
   const probe = await call(STATUS, fakeRequest({ url: STATUS, headers: { host: '127.0.0.1:19387' } }))
+  try {
+    return JSON.parse(probe.body)
+  } catch {
+    return {}
+  }
+}
+
+// A failure only the user can clear must be reported at once — no retry loop.
+process.env.FAKE_TS_BACKEND = 'NeedsLogin'
+await setEnabled(false)
+await setEnabled(true)
+const failedReconcile = await waitFor(async () => (await readStatus()).state === 'error')
+check('需要登录 → state=error（不进入自动重试）', failedReconcile)
+const failure = await readStatus()
+check('失败载荷带语言无关的 detailCode', failure.detailCode === 'tailnet.needsLogin', `detailCode=${failure.detailCode}`)
+check('detailParams 保持对象形状', typeof failure.detailParams === 'object' && failure.detailParams !== null)
+check('失败时同时保留中文 detail（旧客户端/curl 的兜底）', typeof failure.detail === 'string' && failure.detail.length > 0)
+check('失败时清空链接与配对码', failure.link === '' && failure.pairCode === '' && failure.pairUrl === '')
+await new Promise((resolve) => setTimeout(resolve, 2600))
+const stillError = await readStatus()
+check('2.6s 后仍是 error 且没有 retry 记录（未排期重试）', stillError.state === 'error' && stillError.retry === null)
+
+// Tailscale still starting is a delay, not a dead end: the switch stays ON,
+// retries with backoff, and recovers without the user touching anything.
+process.env.FAKE_TS_BACKEND = 'Stopped'
+await setEnabled(false)
+await setEnabled(true)
+const retrying = await waitFor(async () => (await readStatus()).state === 'retrying')
+check('Tailscale 未运行 → state=retrying（自动重试已排期）', retrying)
+const retryPayload = await readStatus()
+check(
+  'retrying 载荷带 retry 进度（次数/窗口/剩余时间）',
+  Number(retryPayload.retry?.attempt) >= 1 && Number(retryPayload.retry?.remainingMs) > 0,
+  JSON.stringify(retryPayload.retry),
+)
+check('retrying 时保留语言无关的 detailCode', retryPayload.detailCode === 'tailnet.stopped', `detailCode=${retryPayload.detailCode}`)
+process.env.FAKE_TS_BACKEND = 'Running'
+const recovered = await waitFor(async () => (await readStatus()).state === 'on', 20000)
+check('Tailscale 变为 Running 后无需手动开关即自动恢复 on', recovered)
+const recoveredPayload = await readStatus()
+check('恢复后 retry 清空', recoveredPayload.retry === null, JSON.stringify(recoveredPayload.retry))
+check('恢复后重新给出带 token 的链接', typeof recoveredPayload.link === 'string' && recoveredPayload.link.includes('token='))
+
+// `retryWindowMinutes: 0` reproduces the old one-shot behaviour on demand.
+const routes2 = new Map()
+const cleanups2 = []
+const ctx2 = {
+  connection,
+  webServer: {
+    port: probePort,
+    host: '127.0.0.1',
+    tapIndex: () => () => {},
+    register: (route) => {
+      routes2.set(route.path, route)
+      return () => routes2.delete(route.path)
+    },
+  },
+  settings: { update: async () => {} },
+  effect: (effect) => {
+    const cleanup = effect()
+    if (typeof cleanup === 'function') cleanups2.push(cleanup)
+  },
+  on: () => {},
+  logger: () => ({ info: () => {}, warn: () => {} }),
+}
+module.apply(ctx2, {
+  enabled: true,
+  hostname: '',
+  tailscaleBin: fakeBin,
+  servePort: 443,
+  pairing: true,
+  debug: false,
+  retryWindowMinutes: 0,
+})
+process.env.FAKE_TS_BACKEND = 'Stopped'
+const failedAtZero = await waitFor(async () => {
+  const route = routes2.get(STATUS)
+  if (route === undefined) return false
+  const probe = fakeResponse()
+  await route.handler(fakeRequest({ url: STATUS, headers: { host: '127.0.0.1:19387' } }), probe)
   try {
     return JSON.parse(probe.body).state === 'error'
   } catch {
     return false
   }
-})
-check('Tailscale 未运行 → state=error', failedReconcile)
-res = await call(STATUS, fakeRequest({ url: STATUS, headers: { host: '127.0.0.1:19387' } }))
-const failure = JSON.parse(res.body)
-check('失败载荷带语言无关的 detailCode', failure.detailCode === 'tailnet.stopped', `detailCode=${failure.detailCode}`)
-check('detailParams 保持对象形状', typeof failure.detailParams === 'object' && failure.detailParams !== null)
-check('失败时同时保留中文 detail（旧客户端/curl 的兜底）', typeof failure.detail === 'string' && failure.detail.length > 0)
-check('失败时清空链接与配对码', failure.link === '' && failure.pairCode === '' && failure.pairUrl === '')
+}, 8000)
+check('retryWindowMinutes=0 → 失败立即 error（关闭重试）', failedAtZero)
 process.env.FAKE_TS_BACKEND = 'Running'
 
 // ---- cleanup ---------------------------------------------------------------
-for (const cleanup of cleanups) {
+for (const cleanup of [...cleanups2, ...cleanups]) {
   try {
     cleanup()
   } catch {
