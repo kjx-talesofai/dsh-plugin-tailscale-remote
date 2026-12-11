@@ -157,9 +157,19 @@ phone ──HTTPS──▶ Tailscale Serve ──▶ 127.0.0.1:<DSH port>   (har
 
 Verified end-to-end on **macOS (Apple Silicon) · DSH Desktop 0.2.0-rc.2 · Tailscale 1.102.4**, with a real phone on the same tailnet. Against the `0.2.1-rc.2` bundle the same dependencies read: `dsh-client-connection`, `dsh-client-locale`, `dsh-host-frontend-static` at `0.2.1-rc.2`, `@deepseek-ai/dsh-client-ui-primitives` at `0.2.1-rc.2` (served by the web app's module map, not from `dsh/node_modules`), `@deepseek-ai/cordis` `4.0.5`, `@deepseek-ai/schemastery` `3.18.5` — all still inside the ranges this package accepts.
 
+### DSH 0.2.3 and later
+
+DSH 0.2.3 changed three host contracts this plugin uses. All three are handled at runtime, so one build still serves 0.2.2:
+
+- **Route admission.** `WebRoute` gained `auth` (default `required`), and a request with no admission decision is answered 503 *before* the handler. The plugin's routes declare `auth: 'anonymous'` and keep their own `admitted()` gate (the harness's Host/Origin fence plus the session check); 0.2.2 has no `auth` field and ignores the property.
+- **Launch token.** `connection.authenticatedUrl()` was removed — Connection no longer knows tokens. The plugin falls back to the Token provider's signed URL, which `host-authentication-token` contributes through the public `webserver/entry-url` event (the same channel `dsh web` startup, the QR login and the RemoteConnection service consume), then builds the tailnet link itself. A composition with no Token provider reports `browser.tokenUnavailable` instead of handing out a dead link.
+- **Credential verification.** On 0.2.3 `connection.admit()` resolves `connection.authentication` through the *calling plugin's* context, so calling it from a plugin that does not inject that sub-service throws. The plugin asks the registry directly on 0.2.3 (`ctx.get('connection.authentication')`, after the route gate already applied the fence) and still uses `admit()` on 0.2.2, where no such registry exists.
+
+Verified end-to-end against **DSH 0.2.2-rc.5** and **0.2.3-alpha.4** (web composition, real HTTP): token exchange → status 200 with a working link and pairing code, no cookie → 401, trusted tailnet authority → 401, untrusted Host → 403, pairing page → 200 and a 303 redirect carrying the process token. The host suite simulates both generations (Connection token URL vs. Token-provider entry URL) plus the "no Token provider" composition, so a regression on either side fails CI.
+
 The browser half injects `slots` and `locale`, declares `locale: tailscale-remote` on both slot registrations, and registers that namespace's `zh`/`en` dictionaries. All three are ships-with-the-web-app services (`@deepseek-ai/dsh-client-locale` mounts `immediately`), so no extra install step is involved — but a composition that dropped the locale plugin would drop this plugin's UI with it.
 
-Not tested: Windows, Linux, and DSH versions other than 0.2.0-rc.2 (on 0.2.1-rc.2 everything but the tailnet round-trip was re-checked). The plugin leans on upstream behaviour (the `/api` trust fence, volatile plugin config, the client slot contract, the locale service, `tailscale serve status --json`); the test suites below pin what it depends on, so run `npm test` first after a DSH upgrade.
+Not tested: macOS/Linux desktop beyond the versions above, and DSH versions outside `>=0.2.0-rc.1 <0.3.0-0`. Windows: the host suite runs on Windows 11 when `FAKE_TS_BIN` points at a native fake binary (`execFile` cannot launch a shebang script there); the desktop app itself was still not exercised on Windows. The plugin leans on upstream behaviour (the `/api` trust fence, volatile plugin config, the client slot contract, the locale service, `tailscale serve status --json`); the test suites below pin what it depends on, so run `npm test` first after a DSH upgrade.
 
 ## Development
 
@@ -168,7 +178,7 @@ Not tested: Windows, Linux, and DSH versions other than 0.2.0-rc.2 (on 0.2.1-rc.
 ```sh
 npm install          # esbuild + runtime deps
 npm run build        # src/ → lib/   (the client half is inlined into the harness's lazy-CJS wrapper)
-npm test             # 4 suites: preflight table · artifact/reference integrity · client render/lifecycle · host routes + fence
+npm test             # 5 suites: preflight table · launch-token resolution (both DSH generations) · artifact/reference integrity · client render/lifecycle · host routes + fence
 ```
 
 The client and host suites take an env override so they can run against an **installed** copy instead of the working tree — the only way to prove that what a user actually has on disk behaves as tested:
@@ -192,7 +202,7 @@ Repo layout — **sources vs artifacts**:
 | `scripts/build.mjs` | build (esbuild wrapper + contract checks) | ✗ |
 | `scripts/install.mjs` | install into a DSH profile — a wrapper over `dsh plugin add/remove` (`--spec`, `--revert`, `--dry-run`) | ✓ |
 | `tests/artifacts.test.mjs` | path/reference drift guard: it is why the next broken `bundle/…`-style import cannot ship | ✗ |
-| `tests/*.test.mjs` | preflight table · artifact integrity · client smoke (real bundle in a stub DOM, both languages) · host smoke (stub cordis + fake `tailscale`) | ✗ |
+| `tests/*.test.mjs` | preflight table · launch-token resolution across DSH generations · artifact integrity · client smoke (real bundle in a stub DOM, both languages) · host smoke (stub cordis + fake `tailscale`, both route-auth generations) | ✗ |
 | `dist/` | `npm pack` output (git-ignored) | ✗ |
 
 ## Uninstall

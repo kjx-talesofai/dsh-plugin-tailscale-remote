@@ -15,7 +15,7 @@ import { createServer } from 'node:http'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = fileURLToPath(new URL('..', import.meta.url))
 const DOMAIN = 'smoke-test-node.example.ts.net'
@@ -32,14 +32,18 @@ const check = (label, condition, extra = '') => {
 // ---- fake tailscale binary -------------------------------------------------
 const workDir = mkdtempSync(join(tmpdir(), 'dsh-ts-smoke-'))
 const stateFile = join(workDir, 'serve-state.json')
-const fakeBin = join(workDir, 'tailscale')
+// `execFile` cannot launch a shebang script on Windows, so a prebuilt fake
+// (`bun build --compile`, or any native executable with the same contract) can
+// be supplied through FAKE_TS_BIN. Linux/macOS CI keeps using the generated one.
+const fakeBin = process.env.FAKE_TS_BIN ?? join(workDir, 'tailscale')
 process.env.FAKE_TS_STATE = stateFile
 process.env.FAKE_TS_DOMAIN = DOMAIN
 process.env.FAKE_TS_BACKEND = 'Running'
 
-writeFileSync(
-  fakeBin,
-  `#!/usr/bin/env node
+if (process.env.FAKE_TS_BIN === undefined) {
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node
 const fs = require('node:fs')
 const args = process.argv.slice(2)
 const stateFile = process.env.FAKE_TS_STATE
@@ -72,8 +76,9 @@ if (args[0] === 'serve') {
 process.stderr.write('fake tailscale: unexpected args ' + JSON.stringify(args))
 process.exit(1)
 `,
-)
-chmodSync(fakeBin, 0o755)
+  )
+  chmodSync(fakeBin, 0o755)
+}
 writeFileSync(stateFile, JSON.stringify({ port: null }))
 
 // ---- a real listener for the self-check probe ------------------------------
@@ -184,7 +189,9 @@ const PAIR = '/tailscale-pair'
 // (`~/.dsh/profiles/<name>/node_modules/<pkg>/lib/index.js`), which is the only
 // way to prove that what a user actually has on disk behaves as tested.
 const hostBundle = process.env.HOST_BUNDLE ?? join(here, 'lib', 'index.js')
-const module = await import(hostBundle)
+// Windows: `import()` needs a file:// URL, not a drive-letter path.
+const hostSpecifier = hostBundle.startsWith('file:') ? hostBundle : pathToFileURL(hostBundle).href
+const module = await import(hostSpecifier)
 const { injectTransportBootstrap } = module
 check(
   'host 模块导出 apply/Config/classifyTailnet/RemoteError',
@@ -215,6 +222,14 @@ check('注册了 status 路由', routes.has(STATUS))
 check('注册了 set 路由', routes.has(SET))
 check('注册了配对路由', routes.has(PAIR))
 check('debug 关闭时未注册诊断/回显路由', !routes.has('/api/tailscale-remote.diag') && !routes.has('/tailscale-probe'))
+// DSH >= 0.2.3 defaults WebRoute.auth to `required` and answers 503 before the
+// handler; these routes gate themselves, so they must declare `anonymous`.
+check(
+  '两条 /api 路由声明 auth: anonymous（0.2.3 门禁直接放行给 handler）',
+  routes.get(STATUS)?.auth === 'anonymous' && routes.get(SET)?.auth === 'anonymous',
+  `${String(routes.get(STATUS)?.auth)}/${String(routes.get(SET)?.auth)}`,
+)
+check('配对页声明 auth: anonymous（手机尚无会话）', routes.get(PAIR)?.auth === 'anonymous', String(routes.get(PAIR)?.auth))
 
 // ---- remote transport bootstrap (host-backed settings on the phone) ---------
 check('注册了 webServer index-tap', taps.length === 1)
@@ -440,8 +455,106 @@ check('失败时同时保留中文 detail（旧客户端/curl 的兜底）', typ
 check('失败时清空链接与配对码', failure.link === '' && failure.pairCode === '' && failure.pairUrl === '')
 process.env.FAKE_TS_BACKEND = 'Running'
 
+// ---- DSH >= 0.2.3: Connection no longer mints token URLs -------------------
+// The Token provider contributes its signed URL through the public
+// `webserver/entry-url` event; the plugin must take the token from there and
+// build the tailnet link itself.
+const statusOf = async (map) => {
+  const route = map.get(STATUS)
+  if (route === undefined) return {}
+  const probe = fakeResponse()
+  await route.handler(fakeRequest({ url: STATUS, headers: { host: '127.0.0.1:19387' } }), probe)
+  try {
+    return JSON.parse(probe.body)
+  } catch {
+    return {}
+  }
+}
+const routes3 = new Map()
+const cleanups3 = []
+const ctx3 = {
+  connection: { trustedHosts: [], admit: () => ({ peer: {} }) },
+  webServer: {
+    port: probePort,
+    host: '127.0.0.1',
+    tapIndex: () => () => {},
+    register: (route) => {
+      routes3.set(route.path, route)
+      return () => routes3.delete(route.path)
+    },
+  },
+  settings: { update: async () => {} },
+  effect: (effect) => {
+    const cleanup = effect()
+    if (typeof cleanup === 'function') cleanups3.push(cleanup)
+  },
+  on: () => {},
+  emit: (_subject, name, _base, entries) => {
+    if (name === 'webserver/entry-url' && Array.isArray(entries)) {
+      entries.push({ label: 'dsh web', url: 'http://127.0.0.1/?token=ENTRY-TOKEN', open: true })
+    }
+  },
+  logger: () => ({ info: () => {}, warn: () => {} }),
+}
+module.apply(ctx3, {
+  enabled: true,
+  hostname: '',
+  tailscaleBin: fakeBin,
+  servePort: 443,
+  pairing: true,
+  debug: false,
+})
+const onWithEntryToken = await waitFor(async () => (await statusOf(routes3)).state === 'on', 12000)
+check('0.2.3 形状（无 authenticatedUrl）→ 用 entry-url token 启用成功', onWithEntryToken)
+const payload3 = await statusOf(routes3)
+check('0.2.3 链接带上 entry-url 提供的 token', String(payload3.link).includes('token=ENTRY-TOKEN'), String(payload3.link))
+check('0.2.3 仍有一次性配对码', typeof payload3.pairCode === 'string' && payload3.pairCode.length > 0)
+
+// ---- a composition with no token source at all -----------------------------
+// No Token provider means a remote browser cannot sign in; report that instead
+// of publishing a link that cannot work.
+const routes4 = new Map()
+const cleanups4 = []
+const ctx4 = {
+  connection: { trustedHosts: [], admit: () => ({ peer: {} }) },
+  webServer: {
+    port: probePort,
+    host: '127.0.0.1',
+    tapIndex: () => () => {},
+    register: (route) => {
+      routes4.set(route.path, route)
+      return () => routes4.delete(route.path)
+    },
+  },
+  settings: { update: async () => {} },
+  effect: (effect) => {
+    const cleanup = effect()
+    if (typeof cleanup === 'function') cleanups4.push(cleanup)
+  },
+  on: () => {},
+  emit: () => {},
+  logger: () => ({ info: () => {}, warn: () => {} }),
+}
+module.apply(ctx4, {
+  enabled: true,
+  hostname: '',
+  tailscaleBin: fakeBin,
+  servePort: 443,
+  pairing: true,
+  debug: true,
+})
+const tokenMissing = await waitFor(async () => {
+  const payload = await statusOf(routes4)
+  return payload.state === 'error' && payload.detailCode === 'browser.tokenUnavailable'
+}, 8000)
+check('无 token 来源 → error + detailCode=browser.tokenUnavailable', tokenMissing)
+check(
+  'debug 回显/诊断路由也声明 auth: anonymous',
+  routes4.get('/tailscale-probe')?.auth === 'anonymous' && routes4.get('/api/tailscale-remote.diag')?.auth === 'anonymous',
+)
+
 // ---- cleanup ---------------------------------------------------------------
-for (const cleanup of cleanups) {
+for (const cleanup of [...cleanups4, ...cleanups3, ...cleanups]) {
   try {
     cleanup()
   } catch {

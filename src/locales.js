@@ -58,6 +58,8 @@ export const zh = {
   'detail.bin.missing':
     '找不到 tailscale 可执行文件（tailscaleBin={bin}）：请安装 Tailscale 客户端，或把 tailscaleBin 配成绝对路径',
   'detail.tailscale.statusRead': '无法读取 Tailscale 状态：{message}',
+  'detail.browser.tokenUnavailable':
+    '无法取得浏览器登录 token：当前 DSH 组合未提供 Token 认证（DSH ≥ 0.2.3 需要 host-authentication-token），链接与配对码不可用。',
   'detail.webserver.unbound': 'web server 未在超时内绑定端口',
   'detail.serve.portBusy':
     '端口 {port} 已被另一条 serve 映射占用（→ {occupant}）：已放弃覆盖。请改 servePort，或先移除该映射。',
@@ -113,6 +115,8 @@ export const en = {
   'detail.bin.missing':
     'Cannot find the tailscale executable (tailscaleBin={bin}): install the Tailscale client, or point tailscaleBin at an absolute path',
   'detail.tailscale.statusRead': 'Cannot read Tailscale status: {message}',
+  'detail.browser.tokenUnavailable':
+    'No browser login token is available: this DSH composition does not mount Token authentication (DSH ≥ 0.2.3 needs host-authentication-token), so the link and pairing code cannot work.',
   'detail.webserver.unbound': 'The harness web server did not bind a port in time',
   'detail.serve.portBusy':
     'Port {port} is already served by another mapping (→ {occupant}); refusing to overwrite it. Change servePort, or remove that mapping first.',
