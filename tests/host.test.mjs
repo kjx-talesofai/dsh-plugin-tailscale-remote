@@ -91,6 +91,7 @@ const probePort = probeServer.address().port
 const routes = new Map()
 const taps = []
 const cleanups = []
+const requestListeners = []
 const connection = {
   trustedHosts: [],
   admit: () => ({ peer: {} }),
@@ -108,6 +109,18 @@ const ctx = {
   webServer: {
     port: probePort,
     host: '127.0.0.1',
+    // The real webserver keeps its own listener on this server; `prependListener`
+    // is how the plugin gets ahead of it (no public request hook exists).
+    server: {
+      prependListener: (event, listener) => {
+        if (event === 'request') requestListeners.push(listener)
+      },
+      removeListener: (event, listener) => {
+        if (event !== 'request') return
+        const at = requestListeners.indexOf(listener)
+        if (at !== -1) requestListeners.splice(at, 1)
+      },
+    },
     tapIndex: (transform) => {
       taps.push(transform)
       return () => {}
@@ -210,6 +223,7 @@ module.apply(ctx, {
   servePort: 443,
   pairing: true,
   debug: false,
+  compatLoopbackRoutes: true,
 })
 check('注册了 status 路由', routes.has(STATUS))
 check('注册了 set 路由', routes.has(SET))
@@ -274,6 +288,101 @@ connection.admit = () => ({ peer: {} })
 res = await call(STATUS, fakeRequest({ method: 'POST', url: STATUS, headers: { host: '127.0.0.1:19387' } }))
 check('status 非 GET → 405', res.statusCode === 405, `got ${res.statusCode}`)
 
+// ---- compat: plugin routes that hard-code a loopback-only fence (issue #5) --
+// `@zayn_/dsh-offpeak-queue` answers `403 {"ok":false,"error":"forbidden"}` to any
+// Host that is not loopback, so its panel reads "无法读取队列" from the phone.
+// The bridge hands it a loopback request — but only outside the session surface
+// and only after the harness admitted the session under the REAL headers.
+const PLUGIN_ROUTE = '/dsh-offpeak/snapshot'
+const LOOPBACK = `127.0.0.1:${String(probePort)}`
+const emit = (request) => {
+  for (const listener of [...requestListeners]) listener(request)
+}
+const remote = (extra = {}) => ({ host: DOMAIN, ...extra })
+
+check('compatLoopbackRoutes 开启时安装了一个 request 监听', requestListeners.length === 1, `got ${requestListeners.length}`)
+check(
+  'keepsDialedAuthority 只豁免会话面',
+  module.keepsDialedAuthority('/api/x')
+    && module.keepsDialedAuthority('/')
+    && module.keepsDialedAuthority('/connect')
+    && !module.keepsDialedAuthority(PLUGIN_ROUTE),
+)
+check(
+  'loopbackView 对陌生 authority 返回 null',
+  module.loopbackView({ host: 'other.example.ts.net' }, DOMAIN, LOOPBACK) === null,
+)
+
+// The decision itself, independent of the listener and of the boot reconcile.
+check(
+  'presentLoopback 只在 harness 放行时改写',
+  (() => {
+    const request = { url: PLUGIN_ROUTE, headers: { host: DOMAIN } }
+    const refused = module.presentLoopback(request, {
+      published: DOMAIN,
+      localAuthority: LOOPBACK,
+      admitted: () => false,
+    })
+    const kept = request.headers.host === DOMAIN
+    const accepted = module.presentLoopback(request, {
+      published: DOMAIN,
+      localAuthority: LOOPBACK,
+      admitted: () => true,
+    })
+    return refused === false && kept && accepted === true && request.headers.host === LOOPBACK
+  })(),
+)
+check(
+  'presentLoopback 跳过 /api、陌生 Host、抛错的 admit',
+  (() => {
+    const options = { published: DOMAIN, localAuthority: LOOPBACK, admitted: () => true }
+    const api = { url: '/api/x', headers: { host: DOMAIN } }
+    const foreign = { url: PLUGIN_ROUTE, headers: { host: 'evil.example' } }
+    const throwing = { url: PLUGIN_ROUTE, headers: { host: DOMAIN } }
+    return module.presentLoopback(api, options) === false
+      && module.presentLoopback(foreign, options) === false
+      && module.presentLoopback(throwing, { ...options, admitted: () => { throw new Error('x') } }) === false
+  })(),
+)
+
+let request = fakeRequest({ url: PLUGIN_ROUTE, headers: remote() })
+emit(request)
+check('远程插件路由（无 Origin）→ Host 改为回环', request.headers.host === LOOPBACK, String(request.headers.host))
+
+request = fakeRequest({ url: PLUGIN_ROUTE, headers: remote({ origin: `https://${DOMAIN}` }) })
+emit(request)
+check(
+  '同源 Origin 与 Host 一起改写',
+  request.headers.host === LOOPBACK && request.headers.origin === `http://${LOOPBACK}`,
+  `${String(request.headers.host)} / ${String(request.headers.origin)}`,
+)
+
+request = fakeRequest({ url: PLUGIN_ROUTE, headers: remote({ origin: 'https://evil.example' }) })
+emit(request)
+check(
+  '跨站 Origin 不改写（让插件自己的栅栏继续拒绝）',
+  request.headers.host === DOMAIN && request.headers.origin === 'https://evil.example',
+  String(request.headers.host),
+)
+
+request = fakeRequest({ url: '/api/tailscale-remote.status', headers: remote() })
+emit(request)
+check('/api 不改写（会话 cookie 绑的是拨入的 authority）', request.headers.host === DOMAIN, String(request.headers.host))
+
+request = fakeRequest({ url: '/', headers: remote() })
+emit(request)
+check('首页不改写（索引按 Host 取会话 cookie）', request.headers.host === DOMAIN, String(request.headers.host))
+
+request = fakeRequest({ url: PLUGIN_ROUTE, headers: { host: LOOPBACK } })
+emit(request)
+check('本机回环请求原样通过', request.headers.host === LOOPBACK, String(request.headers.host))
+
+connection.admit = () => ({ rejection: 401 })
+request = fakeRequest({ url: PLUGIN_ROUTE, headers: remote() })
+emit(request)
+check('没有会话时不借用回环身份', request.headers.host === DOMAIN, String(request.headers.host))
+connection.admit = () => ({ peer: {} })
+
 // ---- route level: set ------------------------------------------------------
 res = await call(SET, fakeRequest({ method: 'GET', url: SET, headers: { host: '127.0.0.1:19387' } }))
 check('set 非 POST → 405', res.statusCode === 405, `got ${res.statusCode}`)
@@ -316,6 +425,11 @@ check(
   revoked,
   `trustedHosts=${JSON.stringify(connection.trustedHosts)}`,
 )
+
+// The listener reads live state, so switching the bridge off must stop it too.
+request = fakeRequest({ url: PLUGIN_ROUTE, headers: remote() })
+emit(request)
+check('开关关闭后不再改写（跟随实时 state）', request.headers.host === DOMAIN, String(request.headers.host))
 
 // ---- route level: pairing --------------------------------------------------
 res = await call(PAIR, fakeRequest({ url: `${PAIR}?c=BADCODE` }))
