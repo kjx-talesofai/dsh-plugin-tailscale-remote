@@ -52,6 +52,7 @@ Open your **DeepSeek Harness desktop Web UI** from your phone over **your own Ta
 - **撤销传输 ≠ 撤销会话**：关开关只撤销入口，手机已签发的会话 cookie 在 30 天内仍有效；
 - Mac 睡眠/合盖时隧道断开，手机就连不上；Tailscale 客户端必须保持运行；
 - 配对码一次性、10 分钟有效，用过会自动换新。
+- **别的插件面板显示 `forbidden`**：那是它自己写的「只认回环」校验（不是这个插件的栅栏）。本插件默认把已登录的远程请求以回环身份交给 `/api` 之外的插件路由（`compatLoopbackRoutes`，见下），所以这类面板在手机上也能用；想还原成「让它们自己返回 403」，把该配置设为 `false`。
 
 **卸载**：DSH「插件」列表里卸载 `dsh-plugin-tailscale-remote` → 重启。想连入口一起清掉，先在面板里关掉开关（它会撤销自己建立的那条 `tailscale serve` 映射）。
 
@@ -138,6 +139,7 @@ phone ──HTTPS──▶ Tailscale Serve ──▶ 127.0.0.1:<DSH port>   (har
 |---|---|
 | Mapping | `tailscale serve --bg --https=<servePort> <local port>` |
 | Fence | the plugin registers its own tailnet authority at runtime (no profile edit needed) |
+| Plugin routes | a plugin that hand-rolls its own loopback-only Host/Origin fence (e.g. `@zayn_/dsh-offpeak-queue`'s `/dsh-offpeak`) receives an admitted remote request presented as a loopback one — `compatLoopbackRoutes`, on by default, because otherwise its panel answers `403 forbidden` to every call from the phone |
 | Pairing | one-time code (10 min, single use, same-site + rate-limited), because Chromium refuses to store a `SameSite=Strict` cookie set during an app-initiated redirect |
 | Remote settings | a tiny index-tap bootstrap declares an `ownsHost` transport, so config forms opened on the phone persist on the host instead of in page memory |
 | Language | the panel and the sidebar label register a `zh`/`en` dictionary with the harness `locale` service; host failures travel as a language-neutral `detailCode`, and the pre-client pairing pages read `Accept-Language` |
@@ -149,9 +151,28 @@ phone ──HTTPS──▶ Tailscale Serve ──▶ 127.0.0.1:<DSH port>   (har
 - **loopback host.** The harness keeps listening on `127.0.0.1`; the plugin never rebinds it.
 - **Token not persisted.** The per-process launch token lives in memory and is shown only through the authenticated panel; the saved session cookie is what survives.
 - **Fenced routes.** `/api/tailscale-remote.*` reuse the harness's own Host/Origin fence plus its session gate; when that gate is unavailable the plugin fails **closed** (503).
+- **Plugin-route compatibility, narrowly scoped.** A plugin outside `/api` that fences itself on loopback is handed a loopback request — but only when the Host is exactly the authority this plugin published, only outside the session-bearing surface (`/`, `/connect`, `/api/*`, whose cookie audience is derived from Host), and only after `connection.admit()` accepted the request under its **real** headers. No session, a cross-site `Origin`, or a path outside that scope keeps the dialed Host, so nothing that would be refused before is admitted now. `compatLoopbackRoutes: false` turns it off.
 - **Reversible transport.** Turning the switch off removes the mapping the plugin created — and only that one (`tailscale serve` is machine-global, so a foreign mapping is left alone).
 - **Host-backed settings for the authenticated remote page.** DSH keeps a page's config forms in page memory unless the page is loopback or its transport declares ownership, so the plugin injects a one-line transport bootstrap into the served index (before `__DSH_BOOT__`). It only declares ownership — the session gate and the Host/Origin fence still apply, and a transport the shell already provided is left untouched.
 - **Not reversible: the session.** Revoking the transport does not revoke an issued cookie; rotate `client-connection/browser-session` in `~/.dsh/.credentials.yaml` if you need that.
+
+## Troubleshooting
+
+**A plugin's panel works on the desktop but answers `forbidden` from the phone** (the report behind [#5](https://github.com/kjx-talesofai/dsh-plugin-tailscale-remote/issues/5), e.g. `@zayn_/dsh-offpeak-queue` 0.3.3's `无法读取队列`).
+
+The harness's `/api` fence accepts loopback, the listener's bind address, and any authority listed in `connection.trustedHosts` — which this plugin extends at runtime, so every harness route works remotely. A plugin that instead hard-codes "the Host must be loopback" refuses the tailnet authority with its own `403`, no matter what DSH trusts:
+
+```js
+// the shape that breaks (offpeak-queue's host/routes.js)
+if (!isLoopbackHostname(new URL(`http://${req.headers.host}`).hostname)) return forbidden()
+```
+
+Two ways out:
+
+1. **Preferred, plugin-side:** use the harness fence instead of re-implementing it — `ctx.connection.admit(req)` returns `{ rejection }` or an admission, and it already knows your tailnet authority.
+2. **Bridge-side (this plugin):** `compatLoopbackRoutes` (on by default) presents an admitted request from the published authority as a loopback one to routes outside `/api`. Set it to `false` to disable.
+
+The bridge cannot help a plugin that filters on the *peer address* (`req.socket.remoteAddress`) rather than the Host: `tailscale serve` proxies from loopback too, so that check sees `127.0.0.1` and already passes.
 
 ## Compatibility
 
@@ -160,6 +181,8 @@ Verified end-to-end on **macOS (Apple Silicon) · DSH Desktop 0.2.0-rc.2 · Tail
 The browser half injects `slots` and `locale`, declares `locale: tailscale-remote` on both slot registrations, and registers that namespace's `zh`/`en` dictionaries. All three are ships-with-the-web-app services (`@deepseek-ai/dsh-client-locale` mounts `immediately`), so no extra install step is involved — but a composition that dropped the locale plugin would drop this plugin's UI with it.
 
 Not tested: Windows, Linux, and DSH versions other than 0.2.0-rc.2 (on 0.2.1-rc.2 everything but the tailnet round-trip was re-checked). The plugin leans on upstream behaviour (the `/api` trust fence, volatile plugin config, the client slot contract, the locale service, `tailscale serve status --json`); the test suites below pin what it depends on, so run `npm test` first after a DSH upgrade.
+
+`compatLoopbackRoutes` is the one place with no public upstream hook: the webserver exposes routes, not a request middleware, so the compatibility listener is prepended to `webServer.server`'s own `request` listeners. If that handle ever disappears the plugin logs it and stays a no-op — the harness's routes keep working, and only self-fenced plugin routes go back to their own `403`.
 
 ## Development
 
