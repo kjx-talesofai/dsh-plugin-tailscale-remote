@@ -227,6 +227,12 @@ check(
 )
 check('引导脚本不覆盖 shell 已提供的 transport（有 guard）', tapped.includes('if(g.__DSH_TRANSPORT__)return;'))
 check('ownsHost 被声明为 true', /ownsHost:true/.test(tapped))
+check(
+  '注入 dsh-resource authority 兼容脚本，且在 __DSH_BOOT__ 之前执行',
+  tapped.includes('dsh-resource://file/x')
+    && tapped.includes('getOwnPropertyDescriptor(URL.prototype,"hostname")')
+    && tapped.indexOf('dsh-resource://file/x') < tapped.indexOf('__DSH_BOOT__'),
+)
 check('无 <head> 的 HTML 原样返回', injectTransportBootstrap('<html></html>') === '<html></html>')
 
 // The plugin reconciles on boot after a short delay; wait for the observable effect
