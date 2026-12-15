@@ -94,7 +94,6 @@ const cleanups = []
 const connection = {
   trustedHosts: [],
   admit: () => ({ peer: {} }),
-  authenticatedUrl: (base) => `${base}?token=FAKE-PROCESS-TOKEN`,
   isAuthenticated: () => false,
 }
 let enabledFlag = true
@@ -125,6 +124,12 @@ const ctx = {
   effect: (effect) => {
     const cleanup = effect()
     if (typeof cleanup === 'function') cleanups.push(cleanup)
+  },
+  // DSH 0.3: the Token provider contributes its signed URL through this event.
+  emit: (target, event, ...args) => {
+    if (event !== 'webserver/entry-url') return
+    const [baseUrl, entries] = args
+    entries.push({ label: 'dsh web', url: `${baseUrl}?token=FAKE-PROCESS-TOKEN`, open: true })
   },
   on: () => {},
   logger: () => ({ info: () => {}, warn: () => {} }),

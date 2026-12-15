@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-tailscale-remote",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "type": "module",
   "description": "Open your DeepSeek Harness desktop Web UI from your phone over your own Tailscale tailnet — one switch, no port forwarding, no public exposure.",
   "license": "MIT",
@@ -36,14 +36,11 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=22",
-    "dsh": ">=0.2.0-rc.1 <0.3.0-0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.2"
   },
   "dsh": {
     "manifestVersion": 1,
-    "engines": {
-      "dsh": ">=0.2.0-rc.1 <0.3.0-0"
-    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -55,7 +52,7 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "^3.18.4",
+    "@deepseek-ai/schemastery": "~3.20.0",
     "qrcode-generator": "^2.0.4"
   },
   "peerDependencies": {

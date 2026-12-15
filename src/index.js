@@ -34,7 +34,7 @@ const execFileAsync = promisify(execFile)
 export const name = 'tailscale-remote'
 
 /** Services required before the switch can do anything. */
-export const inject = ['webServer', 'connection', 'settings']
+export const inject = ['webServer', 'connection', 'connection.authentication', 'settings']
 
 /**
  * Mark a field volatile when the host's schemastery build supports it (DSH's
@@ -390,9 +390,48 @@ export function apply(ctx, config = {}) {
   /** The authority a phone must dial: HTTPS omits :443, so a custom port must be explicit. */
   const authority = (hostname) => (servePort === 443 ? hostname : `${hostname}:${String(servePort)}`)
 
+  /**
+   * Ask the authentication provider for a complete signed launch URL.
+   *
+   * DSH 0.3 removed `connection.authenticatedUrl`: URL signing moved to the
+   * authentication providers, and the Token provider contributes its signed URL
+   * through `webserver/entry-url`. Collect the same entries for the URL the
+   * phone will dial instead of reading the removed method.
+   *
+   * @param baseUrl - URL without provider credentials.
+   * @returns the signed URL, or `''` when no provider offered one.
+   */
+  function authenticatedUrl(baseUrl) {
+    const entries = []
+    try {
+      ctx.emit(ctx.webServer, 'webserver/entry-url', baseUrl, entries)
+    } catch (error) {
+      log('entry-url failed:', String(error?.message ?? error))
+      return ''
+    }
+    const root = new URL(baseUrl)
+    for (const entry of entries) {
+      try {
+        const url = new URL(entry.url)
+        if (
+          url.origin === root.origin &&
+          url.pathname === root.pathname &&
+          url.searchParams.getAll('token').length === 1 &&
+          Boolean(url.searchParams.get('token'))
+        ) {
+          return entry.url
+        }
+      } catch {
+        /* an entry from another provider is not a URL we can use */
+      }
+    }
+    return ''
+  }
+
   const tokenOf = () => {
     try {
-      return new URL(ctx.connection.authenticatedUrl('http://127.0.0.1/')).searchParams.get('token') ?? ''
+      const url = authenticatedUrl('http://127.0.0.1/')
+      return url === '' ? '' : new URL(url).searchParams.get('token') ?? ''
     } catch {
       return ''
     }
@@ -622,7 +661,7 @@ export function apply(ctx, config = {}) {
         await run(serveArgs)
         ownedPort = port
 
-        const link = ctx.connection.authenticatedUrl(`https://${authority(hostname)}/`)
+        const link = authenticatedUrl(`https://${authority(hostname)}/`)
         // Probe with a short retry: a single timeout must not tear down a working
         // channel (S-1 revokes the mapping on a definitive failure), while 403 is
         // deterministic and answered on the first try.
@@ -994,6 +1033,7 @@ main{max-width:420px}h1{font-size:19px;margin:0 0 8px}p{opacity:.75;font-size:14
       ctx.webServer.register({
         kind: 'exact',
         path: STATUS_PATH,
+        auth: 'anonymous',
         handler: (req, res) => {
           const rejection = admitted(req)
           if (rejection !== null) {
@@ -1016,6 +1056,7 @@ main{max-width:420px}h1{font-size:19px;margin:0 0 8px}p{opacity:.75;font-size:14
       ctx.webServer.register({
         kind: 'exact',
         path: SET_PATH,
+        auth: 'anonymous',
         handler: async (req, res) => {
           const rejection = admitted(req)
           if (rejection !== null) {
@@ -1056,6 +1097,7 @@ main{max-width:420px}h1{font-size:19px;margin:0 0 8px}p{opacity:.75;font-size:14
         ctx.webServer.register({
           kind: 'exact',
           path: PAIR_PATH,
+          auth: 'anonymous',
           handler: (req, res) => {
             void pairHandler(req, res).catch((error) => {
               log('pair handler failed:', String(error?.message ?? error))
@@ -1077,6 +1119,7 @@ main{max-width:420px}h1{font-size:19px;margin:0 0 8px}p{opacity:.75;font-size:14
         ctx.webServer.register({
           kind: 'exact',
           path: ECHO_PATH,
+          auth: 'anonymous',
           handler: (req, res) => {
             // The marker is random per process and only published through the
             // authenticated status payload; without it this route is invisible
@@ -1102,6 +1145,7 @@ main{max-width:420px}h1{font-size:19px;margin:0 0 8px}p{opacity:.75;font-size:14
         ctx.webServer.register({
           kind: 'exact',
           path: DIAG_PATH,
+          auth: 'anonymous',
           handler: async (req, res) => {
             const rejection = admitted(req)
             if (rejection !== null) {
