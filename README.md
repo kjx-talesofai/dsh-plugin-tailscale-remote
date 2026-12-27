@@ -10,7 +10,7 @@ Open your **DeepSeek Harness desktop Web UI** from your phone over **your own Ta
   <a href="https://github.com/kjx-talesofai/dsh-plugin-tailscale-remote/releases"><img src="https://img.shields.io/github/v/release/kjx-talesofai/dsh-plugin-tailscale-remote?label=release&style=flat-square&color=blue" alt="release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/kjx-talesofai/dsh-plugin-tailscale-remote?label=license&style=flat-square&color=green" alt="license"></a>
   <a href="https://github.com/kjx-talesofai/dsh-plugin-tailscale-remote/actions/workflows/ci.yml"><img src="https://github.com/kjx-talesofai/dsh-plugin-tailscale-remote/actions/workflows/ci.yml/badge.svg?branch=main&event=push" alt="CI"></a>
-  <img src="https://img.shields.io/badge/DSH-%E2%89%A5%200.3.0--rc.2-blueviolet?style=flat-square" alt="DSH >= 0.3.0-rc.2">
+  <img src="https://img.shields.io/badge/DSH-%E2%89%A5%200.4.0--rc.1-blueviolet?style=flat-square" alt="DSH >= 0.4.0-rc.1">
 </p>
 
 > dsh-plugin-tailscale-remote — 一个开关，把桌面端的 DSH 从你自己的手机打开
@@ -28,7 +28,7 @@ Open your **DeepSeek Harness desktop Web UI** from your phone over **your own Ta
 
 | 填入 | 形式 |
 |---|---|
-| GitHub | `github:kjx-talesofai/dsh-plugin-tailscale-remote#v0.3.0`（当前可用） |
+| GitHub | `github:kjx-talesofai/dsh-plugin-tailscale-remote#v0.4.0`（当前可用） |
 | 本地目录 | 绝对路径，例如 `/path/to/dsh-plugin-tailscale-remote` |
 
 装完**重启桌面端**（host 半边只在启动时加载）。没有别的步骤：hostname 由插件启动时自己探测并注册进 harness 的信任栅栏。
@@ -55,7 +55,7 @@ Open your **DeepSeek Harness desktop Web UI** from your phone over **your own Ta
 
 **卸载**：DSH「插件」列表里卸载 `dsh-plugin-tailscale-remote` → 重启。想连入口一起清掉，先在面板里关掉开关（它会撤销自己建立的那条 `tailscale serve` 映射）。
 
-**老实说（实测范围）**：端到端（真实手机扫码登录）是在 **macOS（Apple Silicon）+ DSH 0.2.0-rc.2 + Tailscale CLI 1.102.4** 上跑的；0.3.0 在 **DSH 0.3.0-rc.2** 的真实 profile 中重新验证了插件挂载、状态路由与面板，**没有重新拿手机走一遍**。Windows / Linux 未测；DSH 升级后上游契约可能变化，见下方 Compatibility。
+**老实说（实测范围）**：端到端（真实手机扫码登录）是在 **macOS（Apple Silicon）+ DSH 0.2.0-rc.2 + Tailscale CLI 1.102.4** 上跑的；0.4.0 在 **DSH 0.4.0-rc.1** 的真实 profile 中重新验证了插件挂载、状态路由与面板，**没有重新拿手机走一遍**。Windows / Linux 未测；DSH 升级后上游契约可能变化，见下方 Compatibility。
 
 </details>
 
@@ -80,7 +80,7 @@ This plugin deliberately takes the other trade. Nothing is installed on the phon
 Use DSH's plugin install dialog (**Add plugin**) with any of these, then restart the desktop app:
 
 ```text
-github:kjx-talesofai/dsh-plugin-tailscale-remote#v0.3.0   # GitHub, pinned to this release
+github:kjx-talesofai/dsh-plugin-tailscale-remote#v0.4.0   # GitHub, pinned to this release
 /absolute/path/to/dsh-plugin-tailscale-remote             # local checkout (dev)
 ```
 
@@ -89,7 +89,7 @@ github:kjx-talesofai/dsh-plugin-tailscale-remote#v0.3.0   # GitHub, pinned to th
 CLI equivalent:
 
 ```sh
-dsh plugin --profile desktop add github:kjx-talesofai/dsh-plugin-tailscale-remote#v0.3.0
+dsh plugin --profile desktop add github:kjx-talesofai/dsh-plugin-tailscale-remote#v0.4.0
 ```
 
 Anything machine-specific is discovered at runtime. From a checkout (or from the installed package) the same install is one command — it shells out to the plugin manager, so it stays correct as the profile layout changes:
@@ -100,10 +100,10 @@ node ~/.dsh/profiles/desktop/node_modules/dsh-plugin-tailscale-remote/scripts/in
 
 `--spec <spec>` installs something other than this package's own release, `--revert` removes it again, and `--dry-run` prints the command without running it. The script defaults to installing `github:<owner>/<repo>#v<its own version>`, derived from its `package.json`, so it can never install a different tag than the one it shipped in.
 
-Requires **DSH Desktop `^0.3.0-rc.2`** — declared as `engines.dsh`, which the
+Requires **DSH Desktop `^0.4.0-rc.1`** — declared as `engines.dsh`, which the
 harness checks before it imports a plugin. This release targets the breaking
-DSH 0.3 plugin APIs; DSH 0.2.x refuses it with `incompatible-version` (use
-v0.2.5 there). It also requires **Tailscale** on both devices (see below).
+DSH 0.4 plugin APIs; DSH 0.3.x refuses it with `incompatible-version` (use
+v0.3.0 there). It also requires **Tailscale** on both devices (see below).
 
 ## Tailscale, in three steps
 
@@ -165,7 +165,7 @@ removed, so signed launch URLs are collected from the `webserver/entry-url`
 event (the Token provider's contribution); routes now default to
 `auth: 'required'`, so the pairing page and debug echo route declare
 `auth: 'anonymous'`, while the status/set/diag routes keep their own
-`connection.admit` fence with `connection.authentication` injected.
+`connection.admit` fence with `connection:authentication` injected.
 
 The browser half injects `slots` and `locale`, declares `locale: tailscale-remote` on both slot registrations, and registers that namespace's `zh`/`en` dictionaries. All three are ships-with-the-web-app services (`@deepseek-ai/dsh-client-locale` mounts `immediately`), so no extra install step is involved — but a composition that dropped the locale plugin would drop this plugin's UI with it.
 
