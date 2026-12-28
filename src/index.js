@@ -185,12 +185,49 @@ const TRANSPORT_BOOTSTRAP =
   '<script>(function(){var g=globalThis;if(g.__DSH_TRANSPORT__)return;' +
   'g.__DSH_TRANSPORT__={ownsHost:true,fetch:function(input,init){return g.fetch(input,init)}}})();</script>'
 
-/** Insert the bootstrap as the first child of `<head>`, i.e. before the boot manifest. */
+/**
+ * Restore the authority of `dsh-resource:` URLs on engines that leave it empty.
+ *
+ * HarmonyOS ArkWeb (and some other engines, older Edge builds included) parses
+ * a non-special scheme without filling its authority:
+ *
+ *   new URL('dsh-resource://file/session/x/y').hostname
+ *     Chromium / Node: 'file'
+ *     ArkWeb 7.0:      ''            (pathname becomes '//file/session/x/y')
+ *
+ * `@deepseek-ai/dsh-client-resources` keys providers by that authority
+ * (`protocolOf(address)` = `new URL(address).hostname`), so on such an engine
+ * every file address resolves to protocol `undefined`, the registered `file`
+ * provider is never found, and the document preview shows
+ * `resourceUnavailable` — "文件资源服务不可用" — although its client plugin
+ * loaded fine. `dsh-remote`'s `dsh-resource://file/session/**` link detection
+ * reads the same property and falls back to that preview for the same reason.
+ *
+ * The shim only touches `dsh-resource:` URLs and installs only when a probe
+ * shows the engine left the authority empty, so a conforming browser is
+ * untouched. The durable fix is upstream (read the authority from the address
+ * text, not from `new URL`), but this makes the phone work meanwhile.
+ */
+const RESOURCE_URL_AUTHORITY_COMPAT =
+  '<script>(function(){try{' +
+  'var u=new URL("dsh-resource://file/x");if(u.hostname!=="")return;' +
+  'var auth=function(u){var h=String(u.href);if(h.slice(0,13).toLowerCase()!=="dsh-resource:")return null;' +
+  'var r=h.slice(13);if(r.slice(0,2)!=="//")return null;r=r.slice(2);' +
+  'var e=r.search(/[\\/?#]/);var a=(e===-1?r:r.slice(0,e)).toLowerCase();return a===""?null:a;};' +
+  'var hn=Object.getOwnPropertyDescriptor(URL.prototype,"hostname");' +
+  'var hh=Object.getOwnPropertyDescriptor(URL.prototype,"host");' +
+  'if(hn&&hn.get)Object.defineProperty(URL.prototype,"hostname",{configurable:true,enumerable:hn.enumerable,get:function(){' +
+  'var a=auth(this);if(a===null)return hn.get.call(this);var i=a.indexOf(":");return i===-1?a:a.slice(0,i);}});' +
+  'if(hh&&hh.get)Object.defineProperty(URL.prototype,"host",{configurable:true,enumerable:hh.enumerable,get:function(){' +
+  'var a=auth(this);return a===null?hh.get.call(this):a;}});' +
+  '}catch(e){}})();</script>'
+
+/** Insert the bootstraps as the first children of `<head>`, i.e. before the boot manifest. */
 export function injectTransportBootstrap(html) {
   if (typeof html !== 'string') return html
   const head = html.indexOf('<head>')
   if (head === -1) return html
-  return html.slice(0, head + 6) + TRANSPORT_BOOTSTRAP + html.slice(head + 6)
+  return html.slice(0, head + 6) + RESOURCE_URL_AUTHORITY_COMPAT + TRANSPORT_BOOTSTRAP + html.slice(head + 6)
 }
 
 /** Debug-only breadcrumb file (macOS: under $TMPDIR). */
