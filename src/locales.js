@@ -24,6 +24,7 @@ export const zh = {
   'switch.label': '启用 Tailscale 远程访问',
   'state.on': '已开启',
   'state.pending': '正在启用…',
+  'state.retrying': '正在自动重试…',
   'state.error': '出错',
   'state.syncing': '已打开，等待同步…',
   'state.off': '已关闭',
@@ -43,6 +44,11 @@ export const zh = {
   'error.network': '请求失败：{message}',
   'error.toggleHttp': '切换失败：HTTP {status}',
   'detail.sessionOnly': '（本次会话生效，未持久化）',
+
+  // Startup retry: the host keeps trying while Tailscale boots, so the panel says
+  // so instead of painting a dead end (see `scheduleRetry` in src/index.js).
+  'retry.progress': 'Tailscale 尚未就绪，正在自动重试（第 {attempt} 次，剩余约 {minutes} 分钟）',
+  'retry.exhausted': '已自动重试 {attempt} 次仍未成功（约 {minutes} 分钟）。排除上面的问题后，关掉再打开开关即可重试。',
 
   // Host failure codes — see `RemoteError` in src/index.js.
   'detail.hostname.invalid': 'hostname 配置不合法（只允许纯主机名，不含端口/协议/路径）：{value}',
@@ -73,6 +79,7 @@ export const en = {
   'switch.label': 'Enable Tailscale remote access',
   'state.on': 'On',
   'state.pending': 'Enabling…',
+  'state.retrying': 'Retrying automatically…',
   'state.error': 'Error',
   'state.syncing': 'On, waiting for sync…',
   'state.off': 'Off',
@@ -95,6 +102,13 @@ export const en = {
   'error.network': 'Request failed: {message}',
   'error.toggleHttp': 'Could not toggle: HTTP {status}',
   'detail.sessionOnly': ' (applies to this session only; not saved)',
+
+  // Startup retry: the host keeps trying while Tailscale boots, so the panel says
+  // so instead of painting a dead end (see `scheduleRetry` in src/index.js).
+  'retry.progress':
+    'Tailscale is not ready yet — retrying automatically (attempt {attempt}, about {minutes} min left)',
+  'retry.exhausted':
+    'Retried {attempt} times without success (about {minutes} min). Fix the problem above, then turn the switch off and on to try again.',
 
   // Host failure codes — see `RemoteError` in src/index.js.
   'detail.hostname.invalid':

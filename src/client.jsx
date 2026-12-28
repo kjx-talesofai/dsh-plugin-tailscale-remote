@@ -140,13 +140,14 @@ const EMPTY = {
   detail: '',
   detailCode: '',
   detailParams: {},
+  retry: null,
   sessionOnly: false,
   updatedAt: '',
 }
 
 function stateDotOf(state) {
   if (state === 'on') return 'done'
-  if (state === 'pending') return 'ongoing'
+  if (state === 'pending' || state === 'retrying') return 'ongoing'
   if (state === 'error') return 'error'
   return 'idle'
 }
@@ -154,6 +155,7 @@ function stateDotOf(state) {
 function labelOf(t, state, enabled) {
   if (state === 'on') return t('state.on')
   if (state === 'pending') return t('state.pending')
+  if (state === 'retrying') return t('state.retrying')
   if (state === 'error') return t('state.error')
   return enabled ? t('state.syncing') : t('state.off')
 }
@@ -406,6 +408,30 @@ function PanelPage(props) {
         ? value.detail
         : ''
   const detail = value.sessionOnly === true ? `${detailText}${t('detail.sessionOnly')}`.trim() : detailText
+  /**
+   * Startup retry progress. The host keeps trying while Tailscale boots (see
+   * `scheduleRetry` in src/index.js), so the panel shows the attempt — and, once
+   * the window is used up, that it tried — instead of a bare red error. The
+   * payload carries only numbers; the sentence is localized here.
+   */
+  const retry = value.retry !== null && typeof value.retry === 'object' ? value.retry : null
+  const retryAttempt = retry === null ? 0 : Math.max(0, Math.floor(Number(retry.attempt) || 0))
+  const retryLine =
+    retryAttempt === 0
+      ? state === 'retrying'
+        ? t('state.retrying')
+        : ''
+      : state === 'retrying'
+        ? t('retry.progress', {
+            attempt: retryAttempt,
+            minutes: Math.max(1, Math.ceil((Number(retry.remainingMs) || 0) / 60000)),
+          })
+        : state === 'error'
+          ? t('retry.exhausted', {
+              attempt: retryAttempt,
+              minutes: Math.max(1, Math.round((Number(retry.windowMs) || 0) / 60000)),
+            })
+          : ''
   const requestError = status?.error
   const [copied, setCopied] = React.useState(false)
   const [showHelp, setShowHelp] = React.useState(false)
@@ -517,6 +543,7 @@ function PanelPage(props) {
     pairUrl.length === 0 &&
       link.length === 0 &&
       state !== 'error' &&
+      state !== 'retrying' &&
       React.createElement('p', { style: { ...muted, fontSize: 13, marginTop: 4 } }, t('hint.enable')),
 
     pairUrl.length > 0 &&
@@ -570,6 +597,8 @@ function PanelPage(props) {
     state === 'error' &&
       detail.length > 0 &&
       React.createElement('p', { style: { color: '#d64545', fontSize: 13, marginBottom: 8 } }, detail),
+    retryLine.length > 0 &&
+      React.createElement('p', { style: { ...muted, fontSize: 12.5, marginTop: 0, marginBottom: 8 } }, retryLine),
     requestError &&
       React.createElement(
         'p',
